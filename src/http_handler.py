@@ -31,6 +31,10 @@ class HTTPHandler(QThread):
     transfer_complete = pyqtSignal(str)
     file_skipped = pyqtSignal(str, object)
     all_transfers_complete = pyqtSignal()
+    # Mirror USB installation-detection signals so ServerManager can apply
+    # the same skip-unrequested-files logic and overall_progress recalculation.
+    installation_begun = pyqtSignal(list)
+    transfer_reset = pyqtSignal()
     
     def __init__(self, file_list: Dict[str, Path], port: int = 8080):
         super().__init__()
@@ -75,6 +79,26 @@ class HTTPHandler(QThread):
         """Called when a download starts for a file"""
         with self.lock:
             self.progress_tracker.register_file_request(filename)
+
+    def classify_request(self, filename: str, range_size: int, range_offset: int) -> str:
+        """Classify a Range request using the same logic as USB.
+
+        Returns one of: ``'reset'``, ``'metadata'``, ``'installation_begun'``,
+        ``'data'`` (see :meth:`ProgressTracker.classify_request`). Emits
+        ``transfer_reset`` / ``installation_begun`` Qt signals as needed so
+        ``ServerManager`` can recalculate the overall-progress target.
+        """
+        with self.lock:
+            status = self.progress_tracker.classify_request(filename, range_size, range_offset)
+            requested_snapshot = list(self.progress_tracker.requested_files)
+
+        if status == 'reset':
+            self.log_message.emit('warning', 'Switch reset file selection.')
+            self.transfer_reset.emit()
+        elif status == 'installation_begun':
+            self.installation_begun.emit(requested_snapshot)
+            self.log_message.emit('info', 'Installation phase started.')
+        return status
 
     def mark_file_skipped(self, filename: str):
         """Manually mark a file as skipped (e.g., from UI or reset)"""

@@ -50,8 +50,7 @@ class USBHandler(QThread):
         self.current_transfer_file = None
         self.current_file_bytes_sent = 0
         self.current_file_size = 0
-        self.installation_started = False
-        
+
         # File handle caching
         self.cached_file_path = None
         self.cached_file_handle = None
@@ -210,26 +209,21 @@ class USBHandler(QThread):
             return
 
         is_metadata = range_size < dbi_protocol.METADATA_THRESHOLD
-        
-        # --- Logic for UI State ---
-        if is_metadata and range_offset == 0 and name in self.progress_tracker.requested_files:
-            # Switch restarted logic
+
+        # --- Logic for UI State (delegated to ProgressTracker for parity with HTTP) ---
+        status = self.progress_tracker.classify_request(name, range_size, range_offset)
+        if status == 'reset':
             self.log_message.emit('warning', 'Switch reset file selection.')
-            self.progress_tracker.reset()
             self.transfer_reset.emit()
+        elif status == 'installation_begun':
+            requested = list(self.progress_tracker.requested_files)
+            self.installation_begun.emit(requested)
+            self.log_message.emit('info', 'Installation phase started.')
 
-        if is_metadata:
-            self.progress_tracker.register_file_request(name)
-        elif not is_metadata:
-            if not self.installation_started:
-                self.installation_started = True
-                requested = list(self.progress_tracker.requested_files)
-                self.installation_begun.emit(requested)
-                self.log_message.emit('info', 'Installation phase started.')
-
-            if self.transfer_start_time is None: 
+        if not is_metadata:
+            if self.transfer_start_time is None:
                 self.transfer_start_time = time.time()
-            
+
             # New file started logic
             if self.current_transfer_file != name:
                 self.current_transfer_file = name
@@ -263,15 +257,17 @@ class USBHandler(QThread):
                 if not is_metadata:
                     self.progress_tracker.transferred_bytes += sent
                     self.current_file_bytes_sent += sent # Track local file progress
-                    
+
                     # Update UI every chunk
                     elapsed = time.time() - self.transfer_start_time
                     speed = (self.progress_tracker.transferred_bytes / elapsed / 1048576) if elapsed > 0 else 0.0
-                    
-                    # IMPORTANT: Passing real values here restores the UI
+
+                    # Arg #2 ("transferred") uses unique_bytes_transferred so the
+                    # overall percent matches HTTP and never exceeds 100% when
+                    # ranges overlap or are re-sent.
                     self.progress_updated.emit(
                         name,
-                        self.progress_tracker.transferred_bytes,
+                        self.progress_tracker.unique_bytes_transferred,
                         speed,
                         self.progress_tracker.total_requested_size,
                         len(self.progress_tracker.requested_files),
