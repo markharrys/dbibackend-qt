@@ -169,6 +169,8 @@ class ServerManager:
         self.http_handler.file_progress.connect(self.on_file_progress)
         self.http_handler.transfer_complete.connect(self.on_transfer_complete)
         self.http_handler.file_skipped.connect(self.on_file_skipped)
+        self.http_handler.transfer_reset.connect(self.on_transfer_reset)
+        self.http_handler.installation_begun.connect(self.on_installation_begun)
         self.http_handler.all_transfers_complete.connect(self.on_all_transfers_complete)
         
         self.http_handler.start()
@@ -314,24 +316,33 @@ class ServerManager:
         self.main_window.file_manager.handle_server_start() # Re-dim unchecked
         self.main_window.on_item_checked()
 
+    def _active_handler(self):
+        """Return whichever transfer handler is currently active, or None."""
+        if self.usb_handler:
+            return self.usb_handler
+        if self.http_handler:
+            return self.http_handler
+        return None
+
     def on_installation_begun(self, requested_filenames):
         from .utility_functions import format_size
         # Clean null terminators from incoming requested names
         requested_set = {n.rstrip('\x00') for n in requested_filenames}
-        
+
         self.main_window.log('info', 'Switch initiated installation phase...')
-        
+
         # Calculate size of requested files for logging
         req_total_size = 0
         for name in requested_set:
             path = self.main_window.file_manager.file_list.get(name)
             if path: req_total_size += path.stat().st_size
-            
+
         print(f"[DEBUG] Installation Begun. Requested files by DBI: {len(requested_set)} files, Total: {format_size(req_total_size)}")
-        
+
         self.main_window.file_manager.handle_installation_start(list(requested_set))
-        
-        if self.usb_handler:
+
+        handler = self._active_handler()
+        if handler is not None:
             checked = self.get_checked_files()
             for filename in checked:
                 if filename not in requested_set:
@@ -339,8 +350,11 @@ class ServerManager:
                     size = path.stat().st_size if path else 0
                     print(f"[DEBUG] File NOT requested by DBI (skipping from progress): {filename} ({format_size(size)})")
                     self.on_file_skipped(filename, size)
-                    
-        self.main_window.log('info', f'Progress recalculated. New target: {format_size(self.usb_handler.progress_tracker.total_requested_size) if self.usb_handler else "N/A"}')
+
+            new_target = format_size(handler.progress_tracker.total_requested_size)
+            self.main_window.log('info', f'Progress recalculated. New target: {new_target}')
+        else:
+            self.main_window.log('info', 'Progress recalculated. New target: N/A')
 
     def on_all_transfers_complete(self):
         self.main_window.log('success', 'All transfers complete!')

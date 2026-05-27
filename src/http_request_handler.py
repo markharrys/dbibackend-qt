@@ -148,13 +148,12 @@ class DBIRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
 
-        # Update handler state for UI (Dynamic Calculation)
-        # Use ORIGINAL NAME for logic so UI matches
+        # Update handler state for UI (Dynamic Calculation).
+        # Use ORIGINAL NAME for logic so UI matches.
+        # Classify the range using the same rules as USB so the installation
+        # phase / overall_progress recalculation kicks in identically.
         handler_thread.current_file_downloading = original_filename
-        handler_thread.register_file_request(original_filename, file_size)
-        
-        total_requested_size = handler_thread.progress_tracker.total_requested_size
-        num_files = len(handler_thread.progress_tracker.requested_files)
+        handler_thread.classify_request(original_filename, content_length, start)
 
         # Log start
         if start == 0:

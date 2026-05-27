@@ -4,8 +4,16 @@ Progress Tracker for DBI Backend
 from pathlib import Path
 from typing import Dict, List, Tuple, Set
 
+from . import dbi_protocol
+
+
 class ProgressTracker:
-    """Tracks file transfer progress, including intervals."""
+    """Tracks file transfer progress, including intervals.
+
+    Also owns the metadata-vs-data classification used by both USB and HTTP
+    transfer handlers (see :meth:`classify_request`) so the installation /
+    progress flow stays identical between the two modes.
+    """
 
     def __init__(self, file_list: Dict[str, Path]):
         self.file_list = file_list
@@ -20,7 +28,8 @@ class ProgressTracker:
         self.total_files = len(file_list)
         self.file_bytes_sent: Dict[str, int] = {name: 0 for name in file_list.keys()}
         self.skipped_files: Set[str] = set()
-        
+        self.installation_started = False
+
         # Pre-initialize with all files in the batch for 'Overall' progress consistency
         for name in file_list.keys():
             self.requested_files.add(name)
@@ -107,3 +116,40 @@ class ProgressTracker:
         self.file_bytes_sent = {name: 0 for name in self.file_list.keys()}
         self.skipped_files = set()
         self.file_intervals = {name: [] for name in self.file_list.keys()}
+        self.installation_started = False
+
+    def classify_request(self, name: str, range_size: int, range_offset: int) -> str:
+        """Classify an incoming range request and update tracker state.
+
+        Mirrors the original USB flow: the tracker starts pre-populated with
+        every checked file (so the UI has a consistent 'overall' target before
+        DBI actually picks anything). The first metadata-sized read with
+        ``range_offset == 0`` for a pre-loaded file triggers a reset, after
+        which only files that DBI actually asks metadata for are registered.
+        The first non-metadata read marks the installation phase as started,
+        so the caller can ask the UI to skip everything DBI never requested.
+
+        Returns one of:
+          - ``'reset'``: caller should emit ``transfer_reset`` (and re-register).
+          - ``'metadata'``: small range read, file registered, nothing else.
+          - ``'installation_begun'``: first real data range; caller should emit
+            ``installation_begun`` with ``list(self.requested_files)``.
+          - ``'data'``: subsequent data range, no signal needed.
+        """
+        is_metadata = range_size < dbi_protocol.METADATA_THRESHOLD
+
+        if is_metadata:
+            did_reset = (
+                range_offset == 0
+                and name in self.requested_files
+                and not self.installation_started
+            )
+            if did_reset:
+                self.reset()
+            self.register_file_request(name)
+            return 'reset' if did_reset else 'metadata'
+
+        if not self.installation_started:
+            self.installation_started = True
+            return 'installation_begun'
+        return 'data'
